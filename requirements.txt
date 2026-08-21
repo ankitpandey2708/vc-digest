@@ -1,0 +1,5 @@
+openai>=1.100
+pydantic>=2.7
+aiohttp>=3.9
+certifi
+python-dotenv>=1.0

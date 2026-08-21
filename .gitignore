@@ -1,0 +1,6 @@
+.env
+__pycache__/
+.cache/
+*.pyc
+company_report_*.md
+industry_report_*.md

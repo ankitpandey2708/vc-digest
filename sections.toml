@@ -1,0 +1,214 @@
+# Report definitions: one table per report type, each with a title and its
+# ordered sections. Edit this file to change report structure - no code changes
+# needed. Each section's `template` is the markdown skeleton the writer fills in.
+
+[industry]
+title = "Macro Industry Report"
+
+[[industry.sections]]
+name = "Industry Overview"
+key = "industry_overview"
+description = "Provides a high-level summary of the industry, including its main characteristics, key players, and recent developments."
+best_practices = [
+    "Start with a clear definition of the industry",
+    "Highlight 3-5 major players and their significance",
+    "Include recent (last 1-2 years) significant developments",
+    "Keep the language objective and factual",
+]
+template = '''
+#### Industry Overview
+- **Industry name/sector**:
+- **Brief description**: (2-3 sentences)
+- **Key sub-sectors or segments**:
+- **Major players**:
+- **Recent developments**:'''
+
+[[industry.sections]]
+name = "Market Size and Growth"
+key = "market_size_growth"
+description = "Analyzes the current market size, historical growth, and future projections for the industry."
+best_practices = [
+    "Provide clear figures for Total Addressable Market (TAM) and current market size",
+    "Include historical growth rates and projected growth rates for the next 3-5 years",
+    "Identify and explain key growth drivers",
+    "Use reputable sources for market data and cite them",
+]
+template = '''
+#### Market Size and Growth
+- **Total Addressable Market (TAM)**:
+- **Current market size**:
+- **Historical growth rate**:
+- **Projected growth rate** (next 3-5 years):
+- **Key growth drivers**:'''
+
+[[industry.sections]]
+name = "Competitive Landscape"
+key = "competitive_landscape"
+description = "Examines the competition within the industry, including major players, market share, and competitive strategies."
+best_practices = [
+    "Identify and describe the top competitors in the industry",
+    "Provide market share distribution among major players if available",
+    "Discuss recent mergers, acquisitions, or partnerships in the industry",
+    "Analyze barriers to entry for new competitors",
+    "Describe common competitive strategies used in the industry",
+]
+template = '''
+#### Competitive Landscape
+- **Major competitors**:
+- **Market share distribution**:
+- **Recent M&A activity**:
+- **Barriers to entry**:
+- **Competitive strategies**:'''
+
+[[industry.sections]]
+name = "Technology and Trends"
+key = "technology_trends"
+description = "Explores current and emerging technologies, trends, and innovations shaping the industry."
+best_practices = [
+    "Identify current technological disruptions in the industry",
+    "Discuss emerging technologies that could impact the industry",
+    "Provide information on adoption rates of new technologies",
+    "Highlight key innovations driving change in the industry",
+    "Analyze the potential impact of these technologies and trends on the industry",
+]
+template = '''
+#### Technology and Trends
+- **Current technological disruptions**:
+- **Emerging technologies**:
+- **Adoption rates of new technologies**:
+- **Key innovations**:
+- **Impact on industry**:'''
+
+[[industry.sections]]
+name = "Investment and Future Outlook"
+key = "investment_outlook"
+description = "Provides insights into recent investments, active investors, and future projections for the industry."
+best_practices = [
+    "Highlight recent notable investments in the industry",
+    "Identify active venture capital firms and strategic investors",
+    "Discuss emerging investment themes in the industry",
+    "Provide short-term (1-2 years) and long-term (5-10 years) industry forecasts",
+    "Consider regulatory, economic, and technological factors in projections",
+]
+template = '''
+#### Investment and Future Outlook
+- **Recent notable investments**:
+- **Active VCs and strategic investors**:
+- **Emerging investment themes**:
+- **Short-term industry forecast** (1-2 years):
+- **Long-term industry projections** (5-10 years):'''
+
+[company]
+title = "Company Profile"
+
+[[company.sections]]
+name = "Company Basics"
+key = "company_basics"
+description = "Offers fundamental information about the company, including its name, industry, founding date, and a brief description of its business."
+best_practices = [
+    "Ensure accuracy of factual information like founding date and headquarters location",
+    "Provide a concise (2-3 sentences) description of the company's main business",
+    "Include the company's primary industry or sector",
+]
+template = '''
+#### Company Basics
+- **Company name**:
+- **Industry/sector**:
+- **Founded date**:
+- **Brief description** (1-2 sentences):
+- **Headquarters location**:'''
+
+[[company.sections]]
+name = "Product/Service"
+key = "product_service"
+description = "Describes the company's core offerings, target market, and unique value proposition."
+best_practices = [
+    "Clearly describe the main products or services offered by the company",
+    "Identify the target market and customer segments",
+    "Highlight the key pain points addressed by the company's offerings",
+    "Articulate the unique selling proposition",
+    "Compare key features or benefits to competitors' offerings",
+]
+template = '''
+#### Product/Service
+- **Core offering description**:
+- **Target market/customer segments**:
+- **Key pain points addressed**:
+- **Unique selling proposition**:
+- **Key differentiators from competitors**:'''
+
+[[company.sections]]
+name = "Financials"
+key = "financials"
+description = "Provides an overview of the company's financial status, including funding, revenue model, and profitability."
+best_practices = [
+    "Report the total funding raised by the company to date",
+    "Include details of the most recent funding round",
+    "Explain the company's revenue model",
+    "Provide current revenue figures if available",
+    "Indicate the company's profitability status",
+]
+template = '''
+#### Financials
+- **Total funding raised**:
+- **Last funding round details** (if available):
+- **Revenue model** (how they make money):
+- **Current revenue** (if available):
+- **Profitability status**:'''
+
+[[company.sections]]
+name = "Team"
+key = "team"
+description = "Highlights key personnel, including founders, executives, and advisors."
+best_practices = [
+    "Provide brief backgrounds of the founder(s)",
+    "List key team members and their roles",
+    "Mention any notable advisors or board members",
+    "Highlight any significant recent hires",
+    "Include information on team size and growth rate",
+]
+template = '''
+#### Team
+- **Founder(s) name(s) and brief background**:
+- **Key team members**:
+- **Advisors and board members**:
+- **Notable hires**:
+- **Team size and growth rate**:'''
+
+[[company.sections]]
+name = "Traction and Market"
+key = "traction_market"
+description = "Analyzes the company's performance metrics, market position, and competitive landscape."
+best_practices = [
+    "Provide key performance metrics (e.g., user base, revenue growth)",
+    "Highlight any notable partnerships or major clients",
+    "Estimate the company's Total Addressable Market (TAM)",
+    "Identify and briefly describe key competitors",
+    "Discuss recent market trends affecting the company",
+]
+template = '''
+#### Traction and Market
+- **Key metrics** (e.g., number of users, customers, growth rate):
+- **Notable partnerships or clients** (if any):
+- **Market size (TAM)**:
+- **Key competitors**:
+- **Recent market trends**:'''
+
+[[company.sections]]
+name = "Recent Developments"
+key = "recent_developments"
+description = "Covers recent news, milestones, and future plans of the company."
+best_practices = [
+    "Highlight the most recent significant news or milestones",
+    "Discuss any upcoming product launches or expansions",
+    "Describe current strategic initiatives",
+    "Mention any recent awards or industry recognition",
+    "Provide information on the company's future plans and roadmap",
+]
+template = '''
+#### Recent Developments
+- **Latest news or milestones**:
+- **Upcoming product launches or expansions**:
+- **Strategic initiatives**:
+- **Industry awards or recognitions**:
+- **Future plans and roadmap**:'''

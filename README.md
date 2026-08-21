@@ -1,0 +1,56 @@
+# VC Digest
+
+Local, Streamlit-free rework of [dhruvtre/AI-Venture-Researcher](https://github.com/dhruvtre/AI-Venture-Researcher). Generates VC-style company profiles and macro industry reports: an LLM plans searches, Firecrawl finds and scrapes the sources, and each report section is written directly from the full source corpus with inline numbered citations.
+
+## Setup
+
+```
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+Then edit `.env` and add your keys:
+
+- `OPENAI_API_KEY` — https://platform.openai.com
+- `FIRECRAWL_API_KEY` — https://firecrawl.dev (used for both search and scraping)
+
+## Usage
+
+```
+# Company profile
+python main.py company "Stripe"
+
+# Macro industry report
+python main.py industry "Eldercare in India"
+
+# Custom output file, quieter logs
+python main.py company "Stripe" -o stripe.md -q
+
+# Redo research instead of reusing the cached sources
+python main.py company "Stripe" --fresh
+```
+
+The report is saved as markdown (default: `company_report_<name>.md` / `industry_report_<name>.md`) with a numbered source list; claims in the body cite sources inline as `[N]`.
+
+## How it works
+
+1. **Plan** — one structured-output call (`gpt-5-mini`) produces up to 10 typed search queries covering every report section.
+2. **Search** — queries run concurrently against Firecrawl v2 `/search` (top 3 results each).
+3. **Scrape** — unique URLs are scraped concurrently via Firecrawl v2 `/scrape`, with exponential backoff on rate limits. Results are checkpointed to `.cache/`, so reruns skip straight to writing. (Search and scrape stay separate so a URL surfaced by several queries is only scraped — and paid for — once.)
+4. **Write** — each section is one `gpt-5` call. All calls share an identical system prompt containing the full numbered-source corpus (so provider prompt caching applies) and must ground every claim in a `[N]` citation or say "Not found in sources".
+
+Models, search breadth, concurrency, and page-size limits are all configurable via env vars — see the configuration block at the top of `pipeline.py` and `.env.example`.
+
+## Files
+
+- `main.py` — CLI entry point (subcommands are generated from `sections.toml`)
+- `pipeline.py` — configuration, plan → search → scrape → write pipeline, and the `sections.toml` loader
+- `sections.toml` — report types, section definitions, best practices, and markdown templates (pure data; edit this to change or add report types, no code changes needed)
+
+## Design choices (Aug 2026)
+
+- **No vector index.** The per-run corpus (~30 pages) fits in a modern context window; retrieval hops through a RAG stack only lose citations and numbers. Prompt caching makes sharing the whole corpus across section calls cheap.
+- **Structured outputs, no regex.** The planner returns a typed Pydantic object; there is no XML plan or second model parsing it.
+- **Checkpointed research.** `.cache/<type>_<slug>/sources.json` stores scraped sources; a crashed or repeated run resumes at the writing step. `--fresh` forces re-research.
+- **Backoff, not sleeps.** 429/5xx responses are retried with exponential backoff honoring `Retry-After`; individual search/scrape failures are logged and skipped, never fatal.
+- **Freshness-aware research.** The planner is told today's date and sets a per-query recency window (mapped to Firecrawl's `tbs` time filter) — tight for news/funding queries, open for timeless facts. Reused cached research reports its age and warns past `CACHE_WARN_DAYS` (default 7).
