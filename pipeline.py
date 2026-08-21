@@ -8,13 +8,16 @@
 #   sources inline as [N].
 # - Search results and scraped pages are checkpointed to disk as JSON, so
 #   a failed or repeated run resumes without re-searching or re-scraping.
-# - All HTTP calls retry on 429/5xx with exponential backoff (honoring
-#   Retry-After); one failed search or scrape never aborts the run.
+# - All HTTP calls retry transient failures (408/429/5xx, per Firecrawl's
+#   error catalog) with capped exponential backoff + jitter, honoring
+#   Retry-After; other 4xx fail fast. One failed search or scrape never
+#   aborts the run.
 
 import asyncio
 import json
 import logging
 import os
+import random
 import ssl
 import sys
 import time
@@ -22,6 +25,7 @@ import tomllib
 from datetime import date
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 import aiohttp
 import certifi
@@ -36,6 +40,10 @@ load_dotenv()
 # contact DNS servers" despite working system DNS); use OS resolvers instead.
 litellm.disable_aiohttp_transport = True
 
+# LiteLLM logs every completion 2-3 times (its own console handler plus
+# propagation into the root logger); keep warnings only.
+logging.getLogger("LiteLLM").setLevel(logging.WARNING)
+
 
 # ---------------------------------------------------------------------------
 # Configuration - every value can be overridden via environment variables / .env
@@ -48,7 +56,10 @@ MAX_SEARCHES = int(os.getenv("MAX_SEARCHES", "10"))
 RESULTS_PER_SEARCH = int(os.getenv("RESULTS_PER_SEARCH", "3"))
 
 SEARCH_CONCURRENCY = int(os.getenv("SEARCH_CONCURRENCY", "5"))
-SCRAPE_CONCURRENCY = int(os.getenv("SCRAPE_CONCURRENCY", "5"))
+# Firecrawl 429s when either the per-minute rate limit or the plan's
+# concurrent-browser ceiling is exceeded; 2 matches the free plan. Raise it
+# to your plan's browser limit for faster scraping.
+SCRAPE_CONCURRENCY = int(os.getenv("SCRAPE_CONCURRENCY", "2"))
 MAX_RETRIES = int(os.getenv("MAX_RETRIES", "4"))
 
 # Each scraped page is truncated to this many characters before entering the corpus.
@@ -185,15 +196,26 @@ facts, 'any' for timeless ones.'''
 # HTTP with retry/backoff
 # ---------------------------------------------------------------------------
 
+# Firecrawl's error catalog marks exactly these statuses as retryable; every
+# other 4xx (403 blocked site, 402 out of credits, ...) is permanent.
+_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
+
+
+def _backoff(attempt: int) -> float:
+    # Jitter keeps concurrent workers from retrying in lockstep.
+    return min(2 ** attempt, 30) + random.random()
+
+
 async def _request_json(session, method, url, **kwargs):
-    """Issue a request, retrying 429/5xx with exponential backoff (honours Retry-After)."""
+    """Issue a request, retrying transient failures with capped exponential
+    backoff + jitter (honours Retry-After). Non-retryable statuses raise at once."""
     last_error = None
     for attempt in range(MAX_RETRIES):
         try:
             async with session.request(method, url, ssl=_SSL_CONTEXT, **kwargs) as response:
-                if response.status == 429 or response.status >= 500:
+                if response.status in _RETRYABLE_STATUSES:
                     retry_after = response.headers.get("Retry-After")
-                    delay = float(retry_after) if retry_after else 2 ** attempt
+                    delay = float(retry_after) if retry_after else _backoff(attempt)
                     last_error = f"HTTP {response.status}"
                     logging.warning(f"{last_error} from {url}, retrying in {delay:.0f}s "
                                     f"(attempt {attempt + 1}/{MAX_RETRIES})")
@@ -201,10 +223,12 @@ async def _request_json(session, method, url, **kwargs):
                     continue
                 response.raise_for_status()
                 return await response.json()
-        except aiohttp.ClientError as e:
+        except aiohttp.ClientResponseError:
+            raise  # non-retryable status: fail fast
+        except aiohttp.ClientError as e:  # connection/timeout errors are transient
             last_error = str(e)
-            delay = 2 ** attempt
-            logging.warning(f"Request error for {url}: {e}, retrying in {delay}s")
+            delay = _backoff(attempt)
+            logging.warning(f"Request error for {url}: {e}, retrying in {delay:.0f}s")
             await asyncio.sleep(delay)
     raise RuntimeError(f"Request to {url} failed after {MAX_RETRIES} attempts: {last_error}")
 
@@ -261,12 +285,25 @@ async def run_searches(session, queries: list[SearchQuery]) -> list[dict]:
 # Scraping (Firecrawl v2, concurrent with backoff)
 # ---------------------------------------------------------------------------
 
+# Firecrawl refuses these platforms outright ("this website is no longer
+# supported"); attempting them only burns rate limit on guaranteed 403s.
+_UNSCRAPABLE_DOMAINS = ("linkedin.com", "facebook.com", "instagram.com",
+                        "x.com", "twitter.com", "youtube.com", "tiktok.com")
+
+
+def _scrapable(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return not any(host == d or host.endswith("." + d) for d in _UNSCRAPABLE_DOMAINS)
+
+
 async def scrape_pages(session, links: list[dict]) -> list[dict]:
     """Dedupe URLs and scrape each once. Returns sources: [{id, title, url, content}]."""
     seen = {}
     for link in links:
         seen.setdefault(link["url"], link)
-    unique = list(seen.values())
+    unique = [l for l in seen.values() if _scrapable(l["url"])]
+    if len(unique) < len(seen):
+        logging.info(f"Skipped {len(seen) - len(unique)} URLs on sites Firecrawl blocks")
     logging.info(f"Scraping {len(unique)} unique URLs")
 
     semaphore = asyncio.Semaphore(SCRAPE_CONCURRENCY)
@@ -298,6 +335,53 @@ async def scrape_pages(session, links: list[dict]) -> list[dict]:
         })
     logging.info(f"Scraped {len(sources)}/{len(unique)} pages successfully")
     return sources
+
+
+# ---------------------------------------------------------------------------
+# Corpus relevance gate (drop off-subject pages before they reach the writer)
+# ---------------------------------------------------------------------------
+
+class RelevanceVerdict(BaseModel):
+    relevant_ids: list[int] = Field(
+        description="ids of the sources that contain information about the research subject")
+
+
+async def filter_sources(report_title: str, subject: str, sources: list[dict]) -> list[dict]:
+    """Grade each scraped page against the subject and drop off-topic ones -
+    search ranking routinely mixes in same-named entities and generic news.
+    Fails open: on any grader error the unfiltered corpus is returned."""
+    previews = "\n\n".join(f"[{s['id']}] {s['title']}\nURL: {s['url']}\n{s['content'][:500]}"
+                           for s in sources)
+    system_prompt = f'''You are vetting research sources gathered for a "{report_title}" about: {subject}.
+Below are numbered source previews. Return the ids of the sources that contain
+information about this exact subject. Exclude sources about different entities
+with similar names, and generic articles that never mention the subject.'''
+    try:
+        response = await acompletion(
+            model=PLANNER_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": previews},
+            ],
+            response_format=RelevanceVerdict,
+        )
+        data = json.loads(response.choices[0].message.content)
+        if isinstance(data, str):
+            data = json.loads(data)
+        keep = set(RelevanceVerdict.model_validate(data).relevant_ids)
+    except Exception as e:
+        logging.warning(f"Relevance gate failed ({e}); keeping all {len(sources)} sources")
+        return sources
+    if not keep:
+        logging.warning("Relevance gate rejected every source; keeping all instead")
+        return sources
+    for s in sources:
+        if s["id"] not in keep:
+            logging.info(f"Dropped off-subject source: [{s['id']}] {s['title']} ({s['url']})")
+    kept = [s for s in sources if s["id"] in keep]
+    for i, s in enumerate(kept, 1):  # renumber so [N] citations stay dense
+        s["id"] = i
+    return kept
 
 
 # ---------------------------------------------------------------------------
@@ -419,6 +503,11 @@ async def generate_report(report_type: str, subject: str, slug: str,
 
             progress(f"[3/4] Scraping {len({l['url'] for l in links})} pages...")
             sources = await scrape_pages(session, links)
+            if sources:
+                graded = await filter_sources(title, subject, sources)
+                if len(graded) < len(sources):
+                    progress(f"  - relevance gate: kept {len(graded)}/{len(sources)} sources")
+                sources = graded
 
         if not sources:
             sys.exit("No pages could be scraped - check FIRECRAWL_API_KEY, then retry.")
