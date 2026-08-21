@@ -20,12 +20,14 @@ corpus. Repo root: this file's parent directory's parent.
   at runtime from `sections.toml`. Flags: `name` (positional subject),
   `-o/--output`, `-q/--quiet`, `--fresh`.
 - `pipeline.py` — everything else: env-overridable config block at top,
-  `sections.toml` loader/validator, `plan_research` (OpenAI `responses.parse`
-  → `ResearchPlan` of `SearchQuery{query, location, recency}`), `run_searches`
-  (Firecrawl `/v2/search`), `scrape_pages` (Firecrawl `/v2/scrape`),
-  `write_sections` (OpenAI `responses.create`, one call per section),
+  `sections.toml` loader/validator, `plan_research` (litellm `acompletion` with
+  `response_format` → `ResearchPlan` of `SearchQuery{query, location, recency}`),
+  `run_searches` (Firecrawl `/v2/search`), `scrape_pages` (Firecrawl
+  `/v2/scrape`), `write_sections` (litellm `acompletion`, one call per section),
   `format_corpus`, `format_references`, checkpoint load/save,
-  `generate_report` orchestrator.
+  `generate_report` orchestrator. LLM provider is selected by the model name
+  in `MODEL_PLANNER`/`MODEL_WRITER` (litellm naming: `gpt-*` → OpenAI,
+  `claude-*` → Anthropic, `gemini/*` → Google).
 - `sections.toml` — pure data. Per report type: `[type]` table with `title`,
   plus `[[type.sections]]` entries each having `name`, `key`, `description`,
   `best_practices` (list of strings), `template` (markdown with exact headings
@@ -48,10 +50,11 @@ corpus. Repo root: this file's parent directory's parent.
 - Python 3.14 via the `py` launcher on Windows (`py main.py ...`,
   `py -m py_compile pipeline.py`); plain `python` on POSIX. Deps:
   `pip install -r requirements.txt`.
-- `pipeline.py` calls `sys.exit` at import time unless env vars
-  `OPENAI_API_KEY` and `FIRECRAWL_API_KEY` are set. For offline work set both
-  to any dummy value (e.g. `x`) — no network call happens until the pipeline
-  actually runs.
+- `pipeline.py` calls `sys.exit` at import time unless `FIRECRAWL_API_KEY` and
+  the API key matching each configured model's provider are set (default
+  models are OpenAI's, so `OPENAI_API_KEY` by default). For offline work set
+  them to any dummy value (e.g. `x`) — no network call happens until the
+  pipeline actually runs.
 - A live run (`py main.py company "Stripe"`) needs real keys in `.env` (see
   `.env.example`), writes `company_report_stripe.md` and the corpus checkpoint
   under `.cache/company_stripe/`. Reruns reuse the checkpoint unless `--fresh`.
@@ -63,8 +66,9 @@ corpus. Repo root: this file's parent directory's parent.
 - Config values live in the marked block at the top of `pipeline.py`,
   env-overridable with defaults; eval thresholds should follow that pattern
   (in `evals.py`).
-- OpenAI calls use the Responses API with `store=False`; the judge in Tier 3
-  must do the same (`responses.parse`, `text_format=<PydanticModel>`).
+- LLM calls go through litellm's `acompletion` (provider-portable); the judge
+  in Tier 3 must do the same, with `response_format=<PydanticModel>` and
+  `model_validate_json` on the returned content — mirror `plan_research`.
 - `.gitignore` excludes `.cache/` and generated `*_report_*.md` — fixture
   copies must live under `evals/fixtures/` (tracked), not `.cache/`.
 
@@ -118,9 +122,10 @@ Planner checks, per recorded plan:
 ### Tier 3 — LLM-as-judge groundedness (on demand: `python evals.py --judge`)
 
 - Sample K cited claims per report (start K=20).
-- Judge model (`gpt-5-mini`) with a strict rubric per claim: "Does Source N
-  support this exact claim? Answer yes or no." Structured output, temperature
-  n/a (reasoning model), `store=False`.
+- Judge model (default `gpt-5-mini`, env-overridable `MODEL_JUDGE`, any
+  litellm-supported provider) with a strict rubric per claim: "Does Source N
+  support this exact claim? Answer yes or no." Structured output via
+  `response_format`.
 - Score = supported fraction. Gate: >= 0.85 (2026 threshold for critical
   domains).
 - Persist scores to `evals/results/<date>.json`; compare against the last
@@ -171,6 +176,36 @@ Planner checks, per recorded plan:
    *Done when:* a judge run on the good fixture scores >= 0.85 and a fixture
    with a deliberately unsupported claim scores lower.
 5. **Grow golden set** per policy in §4 — ongoing, no done state.
+
+## 7. Acting on eval results (failure → lever)
+
+Evals do not prescribe the fix; they localize the fault. The component split
+(planner / retrieval / writer) exists so a failing score points at one lever.
+
+| Eval signal | Diagnosis | Lever |
+|---|---|---|
+| Template headings missing, citations malformed | Instruction-following failure | Writer prompt (tighten wording); if prompt changes plateau, stronger `MODEL_WRITER` |
+| Groundedness < 0.85: claims not supported by their cited source | Hallucination / drift | Writer prompt (strengthen grounding rules) first, then `MODEL_WRITER` |
+| High "Not found in sources" share but the info exists online | Retrieval failure, not writing failure | Pipeline knobs: `MAX_SEARCHES`, `RESULTS_PER_SEARCH`, recency windows, `PAGE_CHAR_LIMIT`; or planner query quality (planner prompt / `MODEL_PLANNER`) |
+| Sources fetched but content is boilerplate/junk | Extraction failure | Firecrawl knobs: `onlyMainContent`, proxy mode, `SCRAPE_MAX_AGE_HOURS` — no LLM lever involved |
+| Planner queries miss whole sections | Planning failure | Planner prompt or stronger `MODEL_PLANNER` |
+| Golden set passes but real runs are bad | Unrepresentative golden set | Fix the eval: add the failing real cases as fixtures (§4 policy) |
+| Score wobbles run-to-run with no code change | Judge noise | Recalibrate the judge: tighter rubric, larger K — before touching the system |
+
+Working discipline:
+
+1. **Cheapest lever first:** prompt edit < knob change < model swap <
+   architecture change. A model swap re-baselines everything; a prompt edit
+   costs one eval run.
+2. **One change per eval run** — two simultaneous changes make a moved score
+   uninterpretable.
+3. **Evals gate the fix itself:** every intervention re-runs the full suite to
+   catch collateral regressions, not just the targeted metric. Provider/model
+   swaps (e.g. `MODEL_WRITER` OpenAI → Anthropic) are validated the same way:
+   side-by-side runs on the same fixtures before switching.
+4. **Sometimes the actionable is fixing the eval:** thresholds too strict,
+   judge miscalibrated, stale fixture. If a flagged output looks fine to a
+   human, suspect the eval before the system.
 
 ## Sources
 

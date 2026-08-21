@@ -11,8 +11,11 @@ copy .env.example .env
 
 Then edit `.env` and add your keys:
 
-- `OPENAI_API_KEY` — https://platform.openai.com
 - `FIRECRAWL_API_KEY` — https://firecrawl.dev (used for both search and scraping)
+- The API key for whichever LLM provider your models use: `OPENAI_API_KEY` (default),
+  `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`. Provider is selected by the model name in
+  `MODEL_PLANNER` / `MODEL_WRITER` (litellm naming, e.g. `gpt-5`, `claude-opus-4-5`,
+  `gemini/gemini-pro`) — switching providers is a `.env` edit, no code changes.
 
 ## Usage
 
@@ -54,3 +57,4 @@ Models, search breadth, concurrency, and page-size limits are all configurable v
 - **Checkpointed research.** `.cache/<type>_<slug>/sources.json` stores scraped sources; a crashed or repeated run resumes at the writing step. `--fresh` forces re-research.
 - **Backoff, not sleeps.** 429/5xx responses are retried with exponential backoff honoring `Retry-After`; individual search/scrape failures are logged and skipped, never fatal.
 - **Freshness-aware research.** The planner is told today's date and sets a per-query recency window (mapped to Firecrawl's `tbs` time filter) — tight for news/funding queries, open for timeless facts. Reused cached research reports its age and warns past `CACHE_WARN_DAYS` (default 7).
+- **Provider-portable LLM calls (litellm), with two accepted trade-offs.** The model name in `MODEL_PLANNER`/`MODEL_WRITER` selects the provider (OpenAI/Anthropic/Gemini); switching is a `.env` edit. (1) litellm speaks Chat Completions format, so the OpenAI Responses API was given up — acceptable since none of its exclusive features were used, and `store=False` is moot because nothing is stored in this flow. (2) Prompt caching of the shared corpus prefix is implicit on OpenAI/Gemini but Anthropic needs explicit `cache_control` markers that are not wired — on Claude models, each section call re-pays for the corpus. Wire `cache_control` if Anthropic becomes the primary provider.

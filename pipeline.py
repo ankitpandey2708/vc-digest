@@ -25,11 +25,16 @@ from typing import Literal
 
 import aiohttp
 import certifi
+import litellm
 from dotenv import load_dotenv
-from openai import AsyncOpenAI
+from litellm import acompletion
 from pydantic import BaseModel, Field
 
 load_dotenv()
+
+# aiodns/c-ares cannot read Windows DNS settings on some networks ("Could not
+# contact DNS servers" despite working system DNS); use OS resolvers instead.
+litellm.disable_aiohttp_transport = True
 
 
 # ---------------------------------------------------------------------------
@@ -99,10 +104,19 @@ def _require_env(name):
     return value
 
 
-OPENAI_API_KEY = _require_env("OPENAI_API_KEY")
-FIRECRAWL_API_KEY = _require_env("FIRECRAWL_API_KEY")
+def _provider_key(model: str) -> str:
+    """Map a litellm model name to the env var holding that provider's API key."""
+    m = model.lower()
+    if m.startswith(("claude", "anthropic/")):
+        return "ANTHROPIC_API_KEY"
+    if m.startswith(("gemini", "google/", "vertex")):
+        return "GEMINI_API_KEY"
+    return "OPENAI_API_KEY"
 
-openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY)
+
+FIRECRAWL_API_KEY = _require_env("FIRECRAWL_API_KEY")
+for _model in {PLANNER_MODEL, WRITER_MODEL}:
+    _require_env(_provider_key(_model))
 
 _SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
@@ -125,6 +139,18 @@ class ResearchPlan(BaseModel):
     queries: list[SearchQuery]
 
 
+def _parse_plan(content: str) -> ResearchPlan:
+    """Parse the planner's JSON, tolerating provider quirks where the payload
+    arrives double-encoded (the whole plan nested as a string in 'queries')."""
+    data = json.loads(content)
+    if isinstance(data, str):
+        data = json.loads(data)
+    if isinstance(data, dict) and isinstance(data.get("queries"), str):
+        inner = json.loads(data["queries"])
+        data = inner if isinstance(inner, dict) else {"queries": inner}
+    return ResearchPlan.model_validate(data)
+
+
 async def plan_research(report_title: str, subject: str, sections: list[dict]) -> list[SearchQuery]:
     section_briefs = "\n".join(f"- {s['name']}: {s['description']}" for s in sections)
     system_prompt = f'''You are an experienced VC analyst planning web research for a "{report_title}".
@@ -140,14 +166,15 @@ geography of the subject, and set recency per query: a tight window for time-sen
 facts, 'any' for timeless ones.'''
 
     logging.info(f"Planning research with {PLANNER_MODEL}")
-    response = await openai_client.responses.parse(
+    response = await acompletion(
         model=PLANNER_MODEL,
-        instructions=system_prompt,
-        input=f"Research subject: {subject}",
-        text_format=ResearchPlan,
-        store=False,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Research subject: {subject}"},
+        ],
+        response_format=ResearchPlan,
     )
-    plan = response.output_parsed
+    plan = _parse_plan(response.choices[0].message.content)
     queries = plan.queries[:MAX_SEARCHES]
     for q in queries:
         logging.info(f"Planned query: [{q.location} | {q.recency}] {q.query}")
@@ -312,13 +339,14 @@ Fill in this markdown template, keeping the heading and field labels exactly as 
 Every filled-in fact must carry an inline [N] citation:
 
 {section['template']}'''
-        response = await openai_client.responses.create(
+        response = await acompletion(
             model=WRITER_MODEL,
-            instructions=system_prompt,
-            input=user_prompt,
-            store=False,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
         )
-        content = response.output_text or f"*Error: empty response for {section['name']}*"
+        content = response.choices[0].message.content or f"*Error: empty response for {section['name']}*"
         if on_section_done:
             on_section_done(section["name"], content)
         return index, content
@@ -379,7 +407,8 @@ async def generate_report(report_type: str, subject: str, slug: str,
             progress(f"WARNING: cached research is {age_days:.0f} days old and may be stale; "
                      f"pass --fresh for current data.")
     else:
-        async with aiohttp.ClientSession() as session:
+        connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
+        async with aiohttp.ClientSession(connector=connector) as session:
             progress("[1/4] Planning research...")
             queries = await plan_research(title, subject, sections)
 

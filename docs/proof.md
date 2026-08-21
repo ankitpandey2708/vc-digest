@@ -6,7 +6,7 @@ so each one can be checked by opening the file. The 10th audit point (prompt
 injection guard) was implemented and then reverted by choice; it is not claimed here.
 
 There are exactly two prompts in the system: the **planner** (`plan_research`,
-`pipeline.py:128-154`) and the **writer** (`write_sections`, `pipeline.py:287-324`).
+`pipeline.py:137-164`) and the **writer** (`write_sections`, `pipeline.py:297-334`).
 
 ---
 
@@ -17,8 +17,8 @@ OpenAI's internal coding-agent tests showed lean system prompts improved eval
 scores ~10-15%. Source: [Decrypt on OpenAI's GPT-5.6 guidelines][decrypt],
 [Simon Willison's notes on the GPT-5.5 prompting guide][willison].
 
-**Evidence:** The planner's entire prompt is 11 lines (`pipeline.py:130-140`).
-The writer's rules are 5 lines (`pipeline.py:292-296`); everything after them is
+**Evidence:** The planner's entire prompt is 11 lines (`pipeline.py:139-149`).
+The writer's rules are 5 lines (`pipeline.py:302-306`); everything after them is
 data (the corpus). Neither prompt contains persona filler, repeated rules, or
 examples of what not to do.
 
@@ -30,12 +30,15 @@ schemas)". Source: [MindwiredAI on the GPT-5.5 guide][mindwired],
 [OpenAI's practical guide to building with GPT-5][openai-guide].
 
 **Evidence:** The planner never asks for JSON in the prompt text. The schema is
-enforced by `responses.parse(..., text_format=ResearchPlan)` (`pipeline.py:143-149`)
-against typed Pydantic models (`pipeline.py:114-125`), with per-field guidance in
+passed to the API as `acompletion(..., response_format=ResearchPlan)`
+(`pipeline.py:152-159`) — litellm maps it to the provider's native structured
+outputs — and the result is validated with
+`ResearchPlan.model_validate_json(...)` (`pipeline.py:160`) against typed
+Pydantic models (`pipeline.py:123-134`), with per-field guidance in
 `Field(description=...)` — e.g. `recency`:
 
 > "Restrict results to this time window. Use a tight window for time-sensitive
-> facts (news, funding, prices) and 'any' for timeless ones." (`pipeline.py:118-121`)
+> facts (news, funding, prices) and 'any' for timeless ones." (`pipeline.py:127-130`)
 
 ## 3. Absolutes only for true invariants; decision rules for judgment (OpenAI)
 
@@ -45,25 +48,25 @@ only for true invariants". Source: [Simon Willison][willison], [MindwiredAI][min
 
 **Evidence:** The only absolutes in either prompt are the writer's grounding
 invariant — "You must base every factual claim ONLY on the numbered sources below"
-(`pipeline.py:294`). Judgment calls are decision rules instead:
+(`pipeline.py:304`). Judgment calls are decision rules instead:
 
 > "Set the location to match the geography of the subject, and set recency per
 > query: a tight window for time-sensitive facts, 'any' for timeless ones."
-> (`pipeline.py:138-140`)
+> (`pipeline.py:147-149`)
 
 ## 4. CTCO structure: Context → Task → Constraints → Output (OpenAI)
 
 **Practice:** the CTCO pattern (Context, Task, Constraints, Output) as the
 reliable prompt skeleton. Source: [Atlabs GPT-5.2 prompting playbook][atlabs].
 
-**Evidence, planner** (`pipeline.py:130-140`): Context ("You are an experienced VC
-analyst… Today's date is…", 130-131, + section briefs 133-134) → Task ("Produce a
-research plan", 136) → Constraints ("at most {MAX_SEARCHES}… Prefer specific,
-fact-seeking queries", 136-137) → Output (the enforced schema, point 2).
+**Evidence, planner** (`pipeline.py:139-149`): Context ("You are an experienced VC
+analyst… Today's date is…", 139-140, + section briefs 142-143) → Task ("Produce a
+research plan", 145) → Constraints ("at most {MAX_SEARCHES}… Prefer specific,
+fact-seeking queries", 145-146) → Output (the enforced schema, point 2).
 
-**Evidence, writer**: Context (role + report subject, 292) → Constraints (grounding
-rules, 294-296) → source data (298-300); then per-section Task ("Write the …
-section", 304) → Output ("Fill in this markdown template", 311-314).
+**Evidence, writer**: Context (role + report subject, 302) → Constraints (grounding
+rules, 304-306) → source data (308-310); then per-section Task ("Write the …
+section", 314) → Output ("Fill in this markdown template", 321-324).
 
 ## 5. Hallucination escape hatch (Anthropic)
 
@@ -73,7 +76,7 @@ an out"). Source: [Anthropic — prompt engineering best practices][anthropic].
 **Evidence:**
 
 > "If the sources do not contain the information for a field, write 'Not found in
-> sources' rather than guessing." (`pipeline.py:295-296`)
+> sources' rather than guessing." (`pipeline.py:305-306`)
 
 ## 6. Query after long context (Anthropic long-context ordering)
 
@@ -81,9 +84,9 @@ an out"). Source: [Anthropic — prompt engineering best practices][anthropic].
 for better recall ("when using very long inputs, place instructions after large
 context"). Source: [Anthropic — prompt engineering best practices][anthropic].
 
-**Evidence:** The corpus ends the `instructions` block (`###SOURCES` at
-`pipeline.py:298-300`); the per-section task arrives after it, in the separate
-`input` message (`pipeline.py:304-314`, passed at 318). Order seen by the model:
+**Evidence:** The corpus ends the system message (`###SOURCES` at
+`pipeline.py:308-310`); the per-section task arrives after it, in the separate
+user message (`pipeline.py:314-324`, passed at 325-331). Order seen by the model:
 rules → corpus → task.
 
 ## 7. Caching-friendly prompt layout (OpenAI, 2026)
@@ -92,13 +95,13 @@ rules → corpus → task.
 hits — called the biggest 2026 shift ("caching-friendly prompt layouts").
 Source: [Decrypt][decrypt], [Atlabs][atlabs].
 
-**Evidence:** `system_prompt` is built once per run (`pipeline.py:292-300`) outside
-the per-section function, and every section call passes the same object as
-`instructions` (`pipeline.py:317`). All per-section variation is confined to
-`input`. Stated in the code itself:
+**Evidence:** `system_prompt` is built once per run (`pipeline.py:302-310`) outside
+the per-section function, and every section call passes the same object as the
+system message (`pipeline.py:325-331`). All per-section variation is confined to
+the user message. Stated in the code itself:
 
 > "Identical instructions across all section calls -> provider prompt caching
-> makes the corpus nearly free after the first call." (`pipeline.py:290-291`)
+> makes the corpus nearly free after the first call." (`pipeline.py:300-301`)
 
 ## 8. Explicit, literal requirements (Anthropic)
 
@@ -109,10 +112,10 @@ exactly ("Claude 4.x and newer models take you literally"). Source:
 **Evidence:**
 
 > "Fill in this markdown template, keeping the heading and field labels exactly as
-> given. Every filled-in fact must carry an inline [N] citation" (`pipeline.py:311-312`)
+> given. Every filled-in fact must carry an inline [N] citation" (`pipeline.py:321-322`)
 
 Citation format is likewise specified by example, not left to interpretation:
-"in square brackets, e.g. [3] or [1][4]" (`pipeline.py:294-295`).
+"in square brackets, e.g. [3] or [1][4]" (`pipeline.py:304-305`).
 
 ## 9. Grounding in dated context (both labs)
 
@@ -122,7 +125,7 @@ matters. Source: [Anthropic][anthropic], [OpenAI's practical guide][openai-guide
 **Evidence:**
 
 > "Today's date is {date.today():%B %d, %Y}; interpret 'recent' and 'latest'
-> relative to it." (`pipeline.py:131`)
+> relative to it." (`pipeline.py:140`)
 
 Generated at run time, so it is always the actual run date, never a hardcoded one.
 
